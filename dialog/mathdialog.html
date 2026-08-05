@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Insert Equation</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<script>
+    window.MathJax = {
+        loader: { load: ['[tex]/cancel'] },
+        tex: {
+            packages: { '[+]': ['cancel'] },
+            inlineMath: [['$', '$'], ['\\(', '\\)']],
+            displayMath: [['$$', '$$'], ['\\[', '\\]']]
+        },
+        svg: {
+            fontCache: 'local' // self-contained glyph paths per equation, needed to export a standalone image
+        }
+    };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-svg.js"></script>
+<style>
+    html, body { margin: 0; padding: 0; }
+    body {
+        font-family: 'Segoe UI', sans-serif;
+        padding: 16px;
+        background: #f0f2f5;
+        color: #333;
+        box-sizing: border-box;
+    }
+    h2 { font-size: 1.05em; margin: 0 0 8px; }
+    .notice {
+        background: #D3D3D3;
+        border-left: 5px solid black;
+        padding: 10px;
+        margin-bottom: 12px;
+        font-size: 0.85em;
+        line-height: 1.4;
+        border-radius: 4px;
+    }
+    textarea {
+        width: 100%;
+        height: 110px;
+        padding: 10px;
+        border: 1px solid #ddd;
+        border-radius: 6px;
+        font-family: 'Courier New', monospace;
+        box-sizing: border-box;
+        resize: vertical;
+    }
+    label.field-label {
+        font-weight: bold;
+        display: block;
+        margin: 12px 0 4px;
+        color: #555;
+        font-size: 0.9em;
+    }
+    #live-render {
+        margin-top: 4px;
+        padding: 16px;
+        border: 2px dashed #e0e0e0;
+        border-radius: 8px;
+        min-height: 70px;
+        background: #fafafa;
+        color: black;
+        overflow-x: auto;
+    }
+    #code-preview {
+        margin-top: 4px;
+        padding: 12px;
+        border: 2px dashed #e0e0e0;
+        border-radius: 8px;
+        min-height: 20px;
+        background: #212529;
+        color: #f8f9fa;
+        font-family: 'Courier New', monospace;
+        white-space: pre-wrap;
+        word-break: break-all;
+        font-size: 0.85em;
+    }
+    .btn-row { margin-top: 16px; display: flex; gap: 10px; justify-content: flex-end; }
+    button {
+        padding: 10px 18px;
+        border-radius: 6px;
+        border: none;
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 0.95em;
+    }
+    .btn-primary { background: black; color: white; }
+    .btn-primary:disabled { background: #999; cursor: not-allowed; }
+    .btn-light { background: #eee; color: black; border: 1px solid #ccc; }
+    #status { font-size: 0.8em; color: #888; margin-top: 6px; min-height: 1.2em; }
+</style>
+</head>
+<body>
+
+<h2>Enter your equation</h2>
+<div class="notice">
+    <strong>Tip:</strong> Use your usual shortcodes — <code>sqrt()</code>, <code>frac via /</code>, <code>cases[...]</code>,
+    <code>[[matrix]]</code>, <code>longdiv()[...]</code>, <code>overline()</code>, <code>pi</code>, <code>&lt;=</code>, etc.
+    Separate math from an explanation with <code>|</code>. One line per equation.
+</div>
+
+<textarea id="cb-input" placeholder="Enter formula... e.g. 2x+5=15 | given"></textarea>
+
+<label class="field-label">Live Preview</label>
+<div id="live-render">Type an equation above to preview it here...</div>
+
+<label class="field-label">Generated LaTeX</label>
+<div id="code-preview">Generated code will appear here...</div>
+
+<div id="status"></div>
+
+<div class="btn-row">
+    <button class="btn-light" id="cancelBtn">Cancel</button>
+    <button class="btn-primary" id="insertBtn" disabled>Insert Equation</button>
+</div>
+
+<script>
+// ============================================================
+// SHORTCODE ENGINE — ported as-is from the MathJax Hybrid Lab
+// ============================================================
+
+// --- SMART DELIMITER SCALER ---
+function autoScaleDelimiters(str) {
+    let openStack = [];
+    let replacements = [];
+
+    for (let i = 0; i < str.length; i++) {
+        if (str[i] === '(' || str[i] === '[') {
+            if (i > 0 && str[i - 1] === '\\') continue;
+
+            let isScaled = false;
+            if (i >= 5 && str.substring(i - 5, i) === '\\left') isScaled = true;
+            openStack.push({ index: i, char: str[i], isScaled: isScaled });
+        } else if (str[i] === ')' || str[i] === ']') {
+            if (i > 0 && str[i - 1] === '\\') continue;
+
+            let isScaled = false;
+            if (i >= 6 && str.substring(i - 6, i) === '\\right') isScaled = true;
+
+            if (openStack.length > 0) {
+                let matchIndex = -1;
+                let targetOpen = str[i] === ')' ? '(' : '[';
+                for (let j = openStack.length - 1; j >= 0; j--) {
+                    if (openStack[j].char === targetOpen) {
+                        matchIndex = j;
+                        break;
+                    }
+                }
+                if (matchIndex !== -1) {
+                    let openNode = openStack[matchIndex];
+                    openStack.splice(matchIndex, 1);
+                    if (!openNode.isScaled && !isScaled) {
+                        let innerContent = str.substring(openNode.index + 1, i);
+                        if (innerContent.includes('\\frac') || innerContent.includes('\\sqrt') || innerContent.includes('\\begin') || innerContent.includes('\\left')) {
+                            replacements.push({ openIdx: openNode.index, closeIdx: i, openChar: openNode.char, closeChar: str[i] });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let chars = str.split('');
+    for (let rep of replacements) {
+        chars[rep.openIdx] = '\\left' + rep.openChar;
+        chars[rep.closeIdx] = '\\right' + rep.closeChar;
+    }
+    return chars.join('');
+}
+
+// --- SMART ROOT PARSER ---
+function parseRoots(str) {
+    let targets = [
+        { cmd: 'cbrt', tex: '\\sqrt[3]' },
+        { cmd: 'sqrt', tex: '\\sqrt' }
+    ];
+
+    for (let t of targets) {
+        let safety = 0;
+        let searchIdx = 0;
+        while (safety < 200) {
+            safety++;
+            let idx = str.indexOf(t.cmd + '(', searchIdx);
+            if (idx === -1) break;
+
+            let open = 0;
+            let endIdx = -1;
+            for (let i = idx + t.cmd.length; i < str.length; i++) {
+                if (str[i] === '(') open++;
+                else if (str[i] === ')') {
+                    open--;
+                    if (open === 0) {
+                        endIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            if (endIdx !== -1) {
+                let inner = str.substring(idx + t.cmd.length + 1, endIdx);
+                let replacement = t.tex + '{' + inner + '}';
+                str = str.substring(0, idx) + replacement + str.substring(endIdx + 1);
+                searchIdx = idx + replacement.length;
+            } else {
+                searchIdx = idx + 1;
+            }
+        }
+    }
+    str = str.replace(/(^|[^\\])cbrt([a-zA-Z0-9\.\^]+)/g, '$1\\sqrt[3]{$2}');
+    str = str.replace(/(^|[^\\])sqrt([a-zA-Z0-9\.\^]+)/g, '$1\\sqrt{$2}');
+    return str;
+}
+
+// --- SMART FRACTION PARSER ---
+function autoFormatFractions(str) {
+    function stripOuterParens(s) {
+        s = s.trim();
+        if (s.startsWith('(') && s.endsWith(')')) {
+            let parens = 0;
+            for (let i = 0; i < s.length - 1; i++) {
+                if (s[i] === '(') parens++;
+                else if (s[i] === ')') parens--;
+                if (parens === 0) return s;
+            }
+            return s.slice(1, -1);
+        }
+        return s;
+    }
+
+    let safetyCounter = 0;
+    let searchEnd = str.length;
+    while (safetyCounter < 300) {
+        safetyCounter++;
+        let i = str.lastIndexOf('/', searchEnd - 1);
+        if (i === -1) break;
+
+        let start = i - 1;
+        while (start >= 0 && str[start] === ' ') start--;
+        let numStart = start;
+
+        let openP = 0;
+        let openB = 0;
+        let openBr = 0;
+        while (numStart >= 0) {
+            let c = str[numStart];
+            if (c === ')') openP++;
+            else if (c === '(') {
+                if (openP === 0) break;
+                openP--;
+            }
+            else if (c === '}') openB++;
+            else if (c === '{') {
+                if (openB === 0) break;
+                openB--;
+            }
+            else if (c === ']') openBr++;
+            else if (c === '[') {
+                if (openBr === 0) break;
+                openBr--;
+            }
+            else if (/[a-zA-Z0-9\.\^\_\\*]/.test(c)) {
+                // Normal characters
+            }
+            else {
+                if (openP === 0 && openB === 0 && openBr === 0) break;
+            }
+            numStart--;
+        }
+        numStart++;
+
+        let end = i + 1;
+        while (end < str.length && str[end] === ' ') end++;
+        let denEnd = end;
+
+        openP = 0;
+        openB = 0;
+        openBr = 0;
+        if (str[denEnd] === '+' || str[denEnd] === '-') {
+            denEnd++;
+        }
+
+        while (denEnd < str.length) {
+            let c = str[denEnd];
+            if (c === '(') openP++;
+            else if (c === ')') {
+                if (openP === 0) break;
+                openP--;
+            }
+            else if (c === '{') openB++;
+            else if (c === '}') {
+                if (openB === 0) break;
+                openB--;
+            }
+            else if (c === '[') openBr++;
+            else if (c === ']') {
+                if (openBr === 0) break;
+                openBr--;
+            }
+            else if (/[a-zA-Z0-9\.\^\_\\*]/.test(c)) {
+                // Normal characters
+            }
+            else {
+                if (openP === 0 && openB === 0 && openBr === 0) break;
+            }
+            denEnd++;
+        }
+        denEnd--;
+
+        if (numStart >= 0 && denEnd < str.length && numStart <= start && denEnd >= end) {
+            let numerator = stripOuterParens(str.substring(numStart, i));
+            let denominator = stripOuterParens(str.substring(i + 1, denEnd + 1));
+            numerator = numerator.replace(/\+/g, '\\ +\\ ').replace(/\-/g, '\\ -\\ ');
+            denominator = denominator.replace(/\+/g, '\\ +\\ ').replace(/\-/g, '\\ -\\ ');
+            let frac = `\\frac{${numerator}}{${denominator}}`;
+            str = str.substring(0, numStart) + frac + str.substring(denEnd + 1);
+            searchEnd = str.length;
+        } else {
+            searchEnd = i;
+        }
+    }
+    return str;
+}
+
+function parseCustomShorthandMacros(equation) {
+    if (equation.includes('longdiv') || equation.includes('\\begin{array}')) {
+        return equation;
+    }
+
+    // 1. MATRICES & AUGMENTED MATRICES VIA REGEX
+    equation = equation.replace(/\[\[([^\]]+)\]\]/g, function(match, innerContent) {
+        let rows = innerContent.split(';');
+        let firstRow = rows[0] || "";
+        let isAugmented = firstRow.includes('::');
+        let formattedRows = rows.map(row => {
+            if (isAugmented) {
+                let parts = row.split('::');
+                let leftCols = parts[0] ? parts[0].split(',').map(c => c.trim()) : [];
+                let rightCols = parts[1] ? parts[1].split(',').map(c => c.trim()) : [];
+                return leftCols.join(' & ') + ' & ' + rightCols.join(' & ');
+            } else {
+                let cols = row.split(',').map(c => c.trim());
+                return cols.join(' & ');
+            }
+        });
+
+        if (isAugmented) {
+            let sampleParts = firstRow.split('::');
+            let leftCount = sampleParts[0] ? sampleParts[0].split(',').length : 1;
+            let rightCount = sampleParts[1] ? sampleParts[1].split(',').length : 1;
+            let colSpec = 'c'.repeat(leftCount) + '|' + 'c'.repeat(rightCount);
+            return '\\left[\\begin{array}{' + colSpec + '} ' + formattedRows.join(' \\\\ ') + ' \\end{array}\\right]';
+        } else {
+            return '\\begin{bmatrix} ' + formattedRows.join(' \\\\ ') + ' \\end{bmatrix}';
+        }
+    });
+
+    // 2. PIECEWISE & SYSTEMS OF EQUATIONS
+    equation = equation.replace(/cases\[([^\]]+)\]/g, function(match, innerContent) {
+        let rows = innerContent.split(';');
+        let formattedRows = rows.map(row => {
+            let trimmed = row.trim();
+            if (trimmed.includes(',')) {
+                let parts = trimmed.split(',');
+                let val = parts[0].trim();
+                let constraint = parts.slice(1).join(',').trim();
+                trimmed = val + ' &\\quad ' + constraint;
+            } else {
+                if (trimmed.includes('=') && !trimmed.includes('&=')) trimmed = trimmed.replace('=', '&=');
+                else if (trimmed.includes('<') && !trimmed.includes('&<')) trimmed = trimmed.replace('<', '&<');
+                else if (trimmed.includes('>') && !trimmed.includes('&>')) trimmed = trimmed.replace('>', '&>');
+                else if (trimmed.includes('\\leq') && !trimmed.includes('&\\leq')) trimmed = trimmed.replace('\\leq', '&\\leq');
+                else if (trimmed.includes('\\geq') && !trimmed.includes('&\\geq')) trimmed = trimmed.replace('\\geq', '&\\geq');
+            }
+            return trimmed;
+        });
+        return '\\begin{cases} \\begin{aligned} ' + formattedRows.join(' \\\\ ') + ' \\end{aligned} \\end{cases}';
+    });
+
+    // 3. PARSE ROOTS
+    equation = parseRoots(equation);
+
+    // 4. RUN SMART BRACKET-BALANCING FRACTIONS ENGINE
+    equation = autoFormatFractions(equation);
+
+    // 5. PI EXTENSION
+    equation = equation.replace(/\bpi\b/g, '\\pi ');
+    equation = equation.replace(/([0-9])pi([a-zA-Z0-9]*)/g, '$1\\pi $2');
+
+    // 6. STANDARD TRIG FUNCTIONS & SYMBOLS
+    equation = equation.replace(/(^|[^a-zA-Z\\])(lim|infty|pm|approx|vert|sim|therefore|parallel|perp|angle|triangle|cong|arcsin|arccos|arctan|sin|cos|tan|csc|sec|cot|ln|log|int|cdot|rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow)(?![a-zA-Z])/g, '$1\\$2');
+
+    // 7. GEOMETRIC OVERLINE SEGMENTS PARSER
+    equation = equation.replace(/overline\(([^)]+)\)/g, '\\overline{$1}');
+
+    // 8. GEOMETRIC LINE & RAY PARSERS
+    equation = equation.replace(/line\(([^)]+)\)/g, '\\overleftrightarrow{$1}');
+    equation = equation.replace(/ray\(([^)]+)\)/g, '\\overrightarrow{$1}');
+
+    // 9. GEOMETRIC DEGREE SIGN PARSER
+    equation = equation.replace(/(\d+|\))\s*(deg|°)/g, '$1^{\\circ}');
+
+    // 10. PLAIN TEXT MACRO PARSER
+    equation = equation.replace(/text\(([^)]+)\)/g, '\\text{$1}');
+
+    // 11. BCANCEL MACRO PARSER
+    equation = equation.replace(/bcancel\(([^)]+)\)/g, '\\bcancel{$1}');
+
+    // 12. INEQUALITY NOTATION
+    equation = equation.replace(/!=/g, '\\neq');
+    equation = equation.replace(/<=/g, '\\leq');
+    equation = equation.replace(/>=/g, '\\geq');
+
+    // 13. GREEK LETTERS
+    equation = equation.replace(/(^|[^a-zA-Z\\])(alpha|beta|gamma|delta|theta|pi|mu|sigma|tau|phi|omega|Sigma|Delta|Omega)(?![a-zA-Z])/g, '$1\\$2');
+
+    // 14. SET THEORY
+    equation = equation.replace(/(^|[^a-zA-Z\\])(union)(?![a-zA-Z])/g, '$1\\cup');
+    equation = equation.replace(/(^|[^a-zA-Z\\])(intersect)(?![a-zA-Z])/g, '$1\\cap');
+
+    // 15. STATISTIC MODIFIERS
+    equation = equation.replace(/xbar/g, '\\bar{x}');
+    equation = equation.replace(/phat/g, '\\hat{p}');
+    equation = equation.replace(/yhat/g, '\\hat{y}');
+
+    // 16. COMBINATORICS
+    equation = equation.replace(/binom\(([^,]+),\s*([^)]+)\)/g, '\\binom{$1}{$2}');
+    equation = equation.replace(/nCr\(([^,]+),\s*([^)]+)\)/g, '{}_{$1}C_{$2}');
+    equation = equation.replace(/nPr\(([^,]+),\s*([^)]+)\)/g, '{}_{$1}P_{$2}');
+
+    // 17. PERCENTAGE FIX
+    equation = equation.replace(/%/g, '\\%');
+
+    // 18. AUTO-SCALE DELIMITERS
+    equation = autoScaleDelimiters(equation);
+
+    return equation;
+}
+
+// ============================================================
+// MAIN GENERATOR (ported from the "CB Output" convert logic)
+// ============================================================
+function generateMathJax(rawInput) {
+    let longdivBlocks = [];
+    let blockRegex = /longdiv\(([^)]+)\)\[([\s\S]*?)\]/g;
+    rawInput = rawInput.replace(blockRegex, function(match, divisor, gridContent) {
+        let cleanGrid = gridContent.replace(/[\r\n]+/g, ' ').trim();
+        let rows = cleanGrid.split(';');
+        let formattedRows = rows.map((row, idx) => {
+            let trimmedRow = row.trim();
+            if (!trimmedRow) return '';
+            if (trimmedRow === 'hline') return '\\hline';
+            trimmedRow = trimmedRow.replace(/\bdown\b/g, '\\downarrow');
+            trimmedRow = parseCustomShorthandMacros(trimmedRow);
+            let cols = trimmedRow.split('&&').map(c => c.trim());
+            let mappedRow = cols.join(' & ');
+            if (idx === 1) {
+                return divisor + ' & \\enclose{longdiv}{' + mappedRow + '}';
+            }
+            return ' & ' + mappedRow;
+        }).filter(r => r !== '');
+        let arrayLaTeX = '\\begin{array}{rccccccccc} ' + formattedRows.join(' \\\\ ') + ' \\end{array}';
+        longdivBlocks.push(arrayLaTeX);
+        return `__LONGDIV_PLACEHOLDER_${longdivBlocks.length - 1}__`;
+    });
+
+    const lines = rawInput.split('\n');
+    let processedLines = [];
+    let hasTextColumn = false;
+    let originalLineCount = 0;
+    const parsedLines = lines.map(line => {
+        let trimmed = line.trim();
+        if (!trimmed) return null;
+        originalLineCount++;
+
+        let cleanTrimmed = trimmed.replace(/\|/g, '').trim().toLowerCase();
+        if (cleanTrimmed === 'hline' || cleanTrimmed === '---') {
+            return { equation: '', textPart: "", isHline: true };
+        }
+
+        let equation = trimmed;
+        let textPart = "";
+
+        if (trimmed.includes('|')) {
+            let parts = trimmed.split('|');
+            equation = parts[0].trim();
+            textPart = parts.slice(1).join('|').trim();
+        } else {
+            let textMatch = trimmed.match(/(.*?)\s{2,}([A-Za-z].*)$/);
+            if (textMatch) {
+                equation = textMatch[1].trim();
+                textPart = textMatch[2].trim();
+            }
+        }
+
+        if (textPart) hasTextColumn = true;
+
+        let isPlaceholder = equation.includes('__LONGDIV_PLACEHOLDER_');
+
+        if (!isPlaceholder) {
+            equation = parseCustomShorthandMacros(equation);
+            if (textPart) {
+                textPart = parseCustomShorthandMacros(textPart);
+            }
+
+            if (equation.includes(',') && !equation.includes('array') && !equation.includes('matrix') && !equation.includes('bmatrix') && !equation.includes('cases')) {
+                let eqParts = equation.split(',');
+                let mainEq = eqParts[0].trim();
+                let constraint = eqParts.slice(1).join(',').trim();
+                let textCheck = constraint.replace(/\\[a-zA-Z]+/g, '').trim();
+                if (/[a-zA-Z]{2,}/.test(textCheck)) {
+                    constraint = `\\text{${constraint}}`;
+                }
+                equation = `${mainEq}, ${constraint}`;
+            }
+
+            if (!equation.includes('array') && !equation.includes('matrix') && !equation.includes('bmatrix')) {
+                if (equation.includes('=') && !equation.includes('&=')) {
+                    equation = equation.replace('=', '&=');
+                } else if (equation.includes('\\approx') && !equation.includes('&\\approx')) {
+                    equation = equation.replace('\\approx', '&\\approx');
+                } else if (equation.includes('\\cong') && !equation.includes('&\\cong')) {
+                    equation = equation.replace('\\cong', '&\\cong');
+                } else if (equation.includes('\\sim') && !equation.includes('&\\sim')) {
+                    equation = equation.replace('\\sim', '&\\sim');
+                } else if (equation.includes('\\neq') && !equation.includes('&\\neq')) {
+                    equation = equation.replace('\\neq', '&\\neq');
+                } else if (equation.includes('\\parallel') && !equation.includes('&\\parallel')) {
+                    equation = equation.replace('\\parallel', '&\\parallel');
+                } else if (equation.includes('\\perp') && !equation.includes('&\\perp')) {
+                    equation = equation.replace('\\perp', '&\\perp');
+                } else if (equation.includes('<') && !equation.includes('&<')) {
+                    equation = equation.replace('<', '&<');
+                } else if (equation.includes('>') && !equation.includes('&>')) {
+                    equation = equation.replace('>', '&>');
+                } else if (equation.includes('\\leq') && !equation.includes('&\\leq')) {
+                    equation = equation.replace('\\leq', '&\\leq');
+                } else if (equation.includes('\\geq') && !equation.includes('&\\geq')) {
+                    equation = equation.replace('\\geq', '&\\geq');
+                } else if (!equation.includes('=') && !equation.includes('\\cong') && !equation.includes('\\sim') && !equation.includes('\\neq') && !equation.includes('\\parallel') && !equation.includes('\\perp') && !equation.includes('<') && !equation.includes('>') && !equation.includes('\\leq') && !equation.includes('\\geq')) {
+                    equation = '&' + equation;
+                }
+            } else {
+                if (equation.startsWith('=')) {
+                    equation = '&' + equation;
+                }
+            }
+        }
+
+        return { equation, textPart, isHline: false };
+    }).filter(line => line !== null);
+
+    for (let i = 0; i < parsedLines.length; i++) {
+        let lineItem = parsedLines[i];
+        if (lineItem.isHline) {
+            processedLines.push('\\hline');
+            continue;
+        }
+
+        let currentLineString = lineItem.equation;
+
+        if (currentLineString.includes('__LONGDIV_PLACEHOLDER_')) {
+            currentLineString = currentLineString.replace(/__LONGDIV_PLACEHOLDER_(\d+)__/g, function(match, index) {
+                return longdivBlocks[parseInt(index)];
+            });
+        }
+
+        if (hasTextColumn) {
+            if (lineItem.textPart) {
+                currentLineString += ` && ${lineItem.textPart}`;
+            } else {
+                currentLineString += ` &&`;
+            }
+        }
+
+        let nextLineItem = (i < parsedLines.length - 1) ? parsedLines[i + 1] : null;
+        let isNextHline = nextLineItem && nextLineItem.isHline;
+
+        if (i < parsedLines.length - 1 && !currentLineString.includes('\\begin{array}')) {
+            if (isNextHline) {
+                currentLineString += ` \\\\[4pt]`;
+            } else {
+                currentLineString += ` \\\\[10pt]`;
+            }
+        }
+        processedLines.push(currentLineString);
+    }
+
+    let finalMathJax = "";
+    let liveRenderHTML = "";
+    let isAugmentedSystem = rawInput.includes('::');
+
+    if (isAugmentedSystem) {
+        let blockLines = processedLines.map(line => {
+            let trimmedLine = line.trim();
+            if (!trimmedLine) return "";
+            if (trimmedLine.includes('\\left[') || trimmedLine.includes('[[') || trimmedLine.includes('\\begin{array}')) {
+                return `\\( ${trimmedLine} \\)`;
+            } else {
+                let cleanText = trimmedLine.split('&&')[0].trim();
+                return `<div>${cleanText}</div>`;
+            }
+        });
+        finalMathJax = blockLines.filter(l => l !== "").join('\n');
+        liveRenderHTML = finalMathJax;
+    }
+    else if (originalLineCount === 1 && !hasTextColumn) {
+        let cleanStandalone = processedLines.join(' ')
+            .replace(/^&/, '')
+            .replace(/&=/g, '=')
+            .replace(/&\\cong/g, '\\cong')
+            .replace(/&\\sim/g, '\\sim')
+            .replace(/&\\neq/g, '\\neq')
+            .replace(/&\\parallel/g, '\\parallel')
+            .replace(/&\\perp/g, '\\perp')
+            .replace(/&</g, '<')
+            .replace(/&>/g, '>')
+            .replace(/&\\leq/g, '\\leq')
+            .replace(/&\\geq/g, '\\geq');
+        finalMathJax = `\\( ${cleanStandalone} \\)`;
+        liveRenderHTML = finalMathJax;
+    }
+    else {
+        finalMathJax = `\\( \\begin{aligned} ${processedLines.join(' ')} \\end{aligned} \\)`.replace('\\( \\begin{aligned}  ', '\\( \\begin{aligned} ').replace(' \\ )', ' \\)');
+        liveRenderHTML = finalMathJax;
+    }
+
+    if (finalMathJax) {
+        finalMathJax = finalMathJax.split('#').join('{,}');
+        finalMathJax = finalMathJax.replace(/\}\s+(\d)/g, '}\\ $1').replace(/(\d)\s+\\text\{/g, '$1\\ \\text{');
+    }
+    if (liveRenderHTML) {
+        liveRenderHTML = liveRenderHTML.split('#').join('{,}');
+        liveRenderHTML = liveRenderHTML.replace(/\}\s+(\d)/g, '}\\ $1').replace(/(\d)\s+\\text\{/g, '$1\\ \\text{');
+    }
+
+    return { finalMathJax, liveRenderHTML };
+}
+
+// ============================================================
+// MODAL WIRING — live preview, debounce, Insert / Cancel
+// ============================================================
+const cbInput = document.getElementById('cb-input');
+const liveRenderBox = document.getElementById('live-render');
+const codePreviewBox = document.getElementById('code-preview');
+const insertBtn = document.getElementById('insertBtn');
+const cancelBtn = document.getElementById('cancelBtn');
+const statusEl = document.getElementById('status');
+
+let debounceTimer = null;
+let hasValidRender = false;
+
+function updatePreview() {
+    const rawInput = cbInput.value;
+    if (!rawInput.trim()) {
+        liveRenderBox.innerHTML = 'Type an equation above to preview it here...';
+        codePreviewBox.textContent = 'Generated code will appear here...';
+        hasValidRender = false;
+        insertBtn.disabled = true;
+        return;
+    }
+
+    const { finalMathJax, liveRenderHTML } = generateMathJax(rawInput);
+    codePreviewBox.textContent = finalMathJax;
+    liveRenderBox.innerHTML = liveRenderHTML;
+
+    MathJax.typesetPromise([liveRenderBox]).then(() => {
+        hasValidRender = true;
+        insertBtn.disabled = false;
+        statusEl.textContent = '';
+    }).catch((err) => {
+        hasValidRender = false;
+        insertBtn.disabled = true;
+        statusEl.textContent = 'Could not render that equation — check your syntax.';
+        console.error(err);
+    });
+}
+
+cbInput.addEventListener('input', function() {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(updatePreview, 250);
+});
+
+// --- Measure the true visual extent (same approach as the lab's SVG export) ---
+function getVisualRect(el) {
+    const svg = el.tagName === 'svg' ? el : el.querySelector('svg');
+    if (svg && typeof svg.getBBox === 'function' && svg.viewBox && svg.viewBox.baseVal && svg.viewBox.baseVal.width) {
+        try {
+            const bbox = svg.getBBox();
+            const rendered = svg.getBoundingClientRect();
+            const vb = svg.viewBox.baseVal;
+            if (vb.width > 0 && vb.height > 0 && rendered.width > 0 && rendered.height > 0) {
+                const scaleX = rendered.width / vb.width;
+                const scaleY = rendered.height / vb.height;
+                return {
+                    left: rendered.left + (bbox.x - vb.x) * scaleX,
+                    top: rendered.top + (bbox.y - vb.y) * scaleY,
+                    right: rendered.left + (bbox.x + bbox.width - vb.x) * scaleX,
+                    bottom: rendered.top + (bbox.y + bbox.height - vb.y) * scaleY
+                };
+            }
+        } catch (e) {
+            // getBBox throws on unrendered elements — fall through to the CSS box
+        }
+    }
+    const r = el.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+}
+
+function buildExportSvg() {
+    const preview = liveRenderBox;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    Array.from(preview.children).forEach(child => {
+        const r = getVisualRect(child);
+        minX = Math.min(minX, r.left);
+        minY = Math.min(minY, r.top);
+        maxX = Math.max(maxX, r.right);
+        maxY = Math.max(maxY, r.bottom);
+    });
+    const buffer = 4;
+    const width = Math.ceil(maxX - minX) + buffer * 2;
+    const height = Math.ceil(maxY - minY) + buffer * 2;
+
+    const wrapper = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+    wrapper.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+    wrapper.style.margin = '0';
+    wrapper.style.padding = buffer + 'px';
+    wrapper.style.color = '#333';
+    wrapper.style.fontFamily = "'Segoe UI', sans-serif";
+    wrapper.style.display = 'inline-block';
+
+    Array.from(preview.children).forEach(child => {
+        wrapper.appendChild(child.cloneNode(true));
+    });
+
+    let mjxCss = '';
+    document.querySelectorAll('style').forEach(styleEl => {
+        if (styleEl.id && styleEl.id.toLowerCase().includes('mjx')) {
+            mjxCss += styleEl.textContent + '\n';
+        }
+    });
+    const styleTag = document.createElementNS('http://www.w3.org/1999/xhtml', 'style');
+    styleTag.textContent = mjxCss;
+    wrapper.insertBefore(styleTag, wrapper.firstChild);
+
+    const serializedDiv = new XMLSerializer().serializeToString(wrapper);
+
+    const svgMarkup = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xhtml="http://www.w3.org/1999/xhtml"
+     width="${width}" height="${height}"
+     viewBox="0 0 ${width} ${height}" style="overflow: visible;">
+  <foreignObject x="0" y="0" width="100%" height="100%" style="overflow: visible;">
+    ${serializedDiv}
+  </foreignObject>
+</svg>`;
+
+    return { svgMarkup, width, height };
+}
+
+Office.onReady(() => {
+    // Office.js is ready; messageParent is now safe to call.
+});
+
+insertBtn.addEventListener('click', function() {
+    if (!hasValidRender) return;
+    const { svgMarkup, width, height } = buildExportSvg();
+    statusEl.textContent = 'Inserting...';
+    Office.context.ui.messageParent(JSON.stringify({
+        action: 'insert',
+        svg: svgMarkup,
+        width: width,
+        height: height
+    }));
+});
+
+cancelBtn.addEventListener('click', function() {
+    Office.context.ui.messageParent(JSON.stringify({ action: 'cancel' }));
+});
+</script>
+
+</body>
+</html>
